@@ -1,290 +1,27 @@
 #!/usr/bin/env python3
 """
-Tradutor FIEBDC-3/BC3 para importacao no Arquimedes.
+Tradutor BC3/FIEBDC-3 para importacao no Arquimedes.
 
-O programa preserva a estrutura do arquivo de composicoes, codigos, precos,
-quantidades e relacionamentos, traduzindo somente campos textuais conhecidos.
-Por padrao usa um glossario local espanhol -> portugues voltado a construcao.
-
-Uso:
-    python Tradutor/Tradutor.py "C:\\Users\\judoc\\Downloads\\BCEXTGREM_26_v0.txt"
-    python Tradutor/Tradutor.py entrada.bc3 -o saida_arquimedes.bc3
-
-Opcionalmente, se voce instalar deep-translator, pode usar:
-    python Tradutor/Tradutor.py entrada.bc3 --engine google
+Traduz apenas campos textuais e preserva codigos, precos, quantidades e
+decomposicoes. Usa cache JSON para permitir continuar traducoes grandes.
 """
 
 from __future__ import annotations
 
 import argparse
-import atexit
 import json
 import re
 import sys
-import unicodedata
 from pathlib import Path
 from typing import Callable, Iterable
 
 
-DEFAULT_OUTPUT_SUFFIX = "_arquimedes_pt.bc3"
 TEXT_RECORDS = {"C", "T", "L", "X"}
-GOOGLE_MAX_CHARS = 4200
-GOOGLE_MARKER_RE = re.compile(r"@@BC3_(\d+)@@\s*")
-
-
-PHRASES = [
-    ("seguridad y salud", "seguranca e saude"),
-    ("seguridad e salud", "seguranca e saude"),
-    ("gestion ambiental", "gestao ambiental"),
-    ("gestión ambiental", "gestao ambiental"),
-    ("normas de aplicacion", "normas de aplicacao"),
-    ("normas de aplicación", "normas de aplicacao"),
-    ("condiciones previas", "condicoes previas"),
-    ("condiciónes previas", "condicoes previas"),
-    ("caracteristicas tecnicas", "caracteristicas tecnicas"),
-    ("características técnicas", "caracteristicas tecnicas"),
-    ("control de calidad", "controle de qualidade"),
-    ("medios auxiliares", "meios auxiliares"),
-    ("material auxiliar", "material auxiliar"),
-    ("pequeno material", "pequeno material"),
-    ("mano de obra", "mao de obra"),
-    ("hormigon armado", "concreto armado"),
-    ("hormigon en masa", "concreto simples"),
-    ("hormigonera", "betoneira"),
-    ("puesta en marcha", "colocacao em funcionamento"),
-    ("amasado a mano", "amassado manualmente"),
-    ("amasado manualmente", "amassado manualmente"),
-    ("confeccionado con", "preparado com"),
-    ("mortero de cemento", "argamassa de cimento"),
-    ("mortero aislante", "argamassa isolante"),
-    ("pasta de yeso", "pasta de gesso"),
-    ("yeso negro", "gesso grosso"),
-    ("agua de cal", "agua de cal"),
-    ("lechada de cemento", "calda de cimento"),
-    ("arcilla expandida", "argila expandida"),
-    ("aridos de colores", "agregados coloridos"),
-    ("granulometria", "granulometria"),
-    ("encofrado", "forma"),
-    ("forjados", "lajes"),
-    ("sopandas metalicas", "vigas metalicas de escoramento"),
-    ("sistema metalico", "sistema metalico"),
-    ("alquiler", "aluguel"),
-]
-
-
-WORDS = {
-    "abrazadera": "abracadeira",
-    "accesorios": "acessorios",
-    "acero": "aco",
-    "aditivos": "aditivos",
-    "agua": "agua",
-    "aislante": "isolante",
-    "aislamiento": "isolamento",
-    "albanil": "pedreiro",
-    "albanileria": "alvenaria",
-    "andamio": "andaime",
-    "aplicacion": "aplicacao",
-    "apeo": "escoramento",
-    "apoyo": "apoio",
-    "arena": "areia",
-    "arido": "agregado",
-    "aridos": "agregados",
-    "armadura": "armadura",
-    "baldosa": "ladrilho",
-    "banda": "faixa",
-    "bano": "banheiro",
-    "barra": "barra",
-    "base": "base",
-    "bloque": "bloco",
-    "bomba": "bomba",
-    "cable": "cabo",
-    "cal": "cal",
-    "calentamiento": "aquecimento",
-    "capa": "camada",
-    "carpinteria": "carpintaria",
-    "cemento": "cimento",
-    "cerramiento": "fechamento",
-    "chapa": "chapa",
-    "cimentacion": "fundacao",
-    "cimentaciones": "fundacoes",
-    "colocacion": "colocacao",
-    "color": "cor",
-    "colores": "cores",
-    "compactacion": "compactacao",
-    "composicion": "composicao",
-    "con": "com",
-    "conducto": "conduto",
-    "control": "controle",
-    "coste": "custo",
-    "corte": "corte",
-    "de": "de",
-    "del": "do",
-    "demolicion": "demolicao",
-    "densidad": "densidade",
-    "desmontaje": "desmontagem",
-    "diametro": "diametro",
-    "ejecucion": "execucao",
-    "electricidad": "eletricidade",
-    "elemento": "elemento",
-    "emision": "emissao",
-    "energetico": "energetico",
-    "energetica": "energetica",
-    "encuentro": "encontro",
-    "equipo": "equipamento",
-    "especificacion": "especificacao",
-    "estructura": "estrutura",
-    "excavacion": "escavacao",
-    "fachada": "fachada",
-    "fabrica": "alvenaria",
-    "faceta": "faceta",
-    "falso": "falso",
-    "fijacion": "fixacao",
-    "fontaneria": "hidraulica",
-    "formado": "formado",
-    "gestion": "gestao",
-    "global": "global",
-    "grava": "brita",
-    "hormigon": "concreto",
-    "impermeabilizacion": "impermeabilizacao",
-    "instalacion": "instalacao",
-    "junta": "junta",
-    "la": "a",
-    "las": "as",
-    "ladrillo": "tijolo",
-    "limpieza": "limpeza",
-    "madera": "madeira",
-    "mantenimiento": "manutencao",
-    "manual": "manual",
-    "manualmente": "manualmente",
-    "maquinaria": "maquinaria",
-    "masa": "massa",
-    "material": "material",
-    "medicion": "medicao",
-    "metalico": "metalico",
-    "metalica": "metalica",
-    "metalicos": "metalicos",
-    "metalicas": "metalicas",
-    "mortero": "argamassa",
-    "muro": "muro",
-    "obra": "obra",
-    "o": "ou",
-    "panel": "painel",
-    "pavimento": "pavimento",
-    "pieza": "peca",
-    "piezas": "pecas",
-    "pintura": "pintura",
-    "placa": "placa",
-    "potencial": "potencial",
-    "previas": "previas",
-    "proyectar": "projetar",
-    "prueba": "teste",
-    "pruebas": "testes",
-    "puerta": "porta",
-    "recibido": "assentado",
-    "red": "rede",
-    "relleno": "aterro",
-    "residuos": "residuos",
-    "revestimiento": "revestimento",
-    "seguridad": "seguranca",
-    "seleccionados": "selecionados",
-    "sin": "sem",
-    "solera": "contrapiso",
-    "suministro": "fornecimento",
-    "techo": "teto",
-    "tecnica": "tecnica",
-    "tecnicas": "tecnicas",
-    "texto": "texto",
-    "tipo": "tipo",
-    "total": "total",
-    "tubo": "tubo",
-    "unidad": "unidade",
-    "varios": "varios",
-    "ventana": "janela",
-    "volumen": "volume",
-    "y": "e",
-    "yeso": "gesso",
-}
-
-
-def strip_accents(text: str) -> str:
-    normalized = unicodedata.normalize("NFD", text)
-    return "".join(ch for ch in normalized if unicodedata.category(ch) != "Mn")
-
-
-def keep_case(source: str, replacement: str) -> str:
-    if source.isupper():
-        return replacement.upper()
-    if source[:1].isupper():
-        return replacement.capitalize()
-    return replacement
-
-
-def glossary_translate(text: str) -> str:
-    if not text or not re.search(r"[A-Za-zÀ-ÿ]", text):
-        return text
-
-    translated = text
-
-    for src, dst in PHRASES:
-        pattern = re.compile(re.escape(src), re.IGNORECASE)
-        translated = pattern.sub(lambda m: keep_case(m.group(0), dst), translated)
-
-    def replace_word(match: re.Match[str]) -> str:
-        original = match.group(0)
-        key = strip_accents(original).lower()
-        replacement = WORDS.get(key)
-        if replacement is None:
-            return original
-        return keep_case(original, replacement)
-
-    return re.sub(r"\b[A-Za-zÀ-ÿ]+\b", replace_word, translated)
-
-
-def google_translate_factory(cache_path: Path | None = None) -> Callable[[str], str]:
-    try:
-        from deep_translator import GoogleTranslator  # type: ignore
-    except ImportError as exc:
-        raise SystemExit(
-            "Para usar --engine google, instale primeiro: pip install deep-translator"
-        ) from exc
-
-    translator = GoogleTranslator(source="es", target="pt")
-    cache: dict[str, str] = {}
-    translated_now = 0
-
-    if cache_path and cache_path.exists():
-        with cache_path.open("r", encoding="utf-8") as file:
-            loaded = json.load(file)
-            if isinstance(loaded, dict):
-                cache.update({str(key): str(value) for key, value in loaded.items()})
-
-    def save_cache() -> None:
-        if not cache_path:
-            return
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
-        with cache_path.open("w", encoding="utf-8") as file:
-            json.dump(cache, file, ensure_ascii=False, indent=2)
-
-    atexit.register(save_cache)
-
-    def translate(text: str) -> str:
-        nonlocal translated_now
-        clean = text.strip()
-        if not clean:
-            return text
-        if clean not in cache:
-            try:
-                cache[clean] = translator.translate(clean)
-            except Exception as exc:
-                print(f"Aviso: falha ao traduzir automaticamente, usando glossario: {exc}", file=sys.stderr)
-                cache[clean] = glossary_translate(clean)
-            translated_now += 1
-            if translated_now % 50 == 0:
-                print(f"Textos novos traduzidos nesta execucao: {translated_now}")
-                save_cache()
-        return text.replace(clean, cache[clean], 1)
-
-    return translate
+TEXT_RE = re.compile(r"[A-Za-zÀ-ÿ]")
+MARKER_RE = re.compile(r"@@BC3_(\d+)@@\s*")
+DEFAULT_ENCODING = "cp1252"
+DEFAULT_SUFFIX = "_arquimedes_pt.bc3"
+MAX_BATCH_CHARS = 4200
 
 
 def detect_encoding(path: Path) -> str:
@@ -294,274 +31,230 @@ def detect_encoding(path: Path) -> str:
             sample.decode(encoding)
             return encoding
         except UnicodeDecodeError:
-            continue
+            pass
     return "latin-1"
 
 
-def translate_pipe_fields(line: str, translate: Callable[[str], str]) -> str:
-    newline = ""
+def load_cache(path: Path) -> dict[str, str]:
+    if not path.exists():
+        return {}
+
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"Cache invalido: {path}")
+
+    return {str(key): str(value) for key, value in data.items()}
+
+
+def save_cache(path: Path, cache: dict[str, str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(cache, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def split_bc3_line(line: str) -> tuple[str, str]:
     if line.endswith("\r\n"):
-        line, newline = line[:-2], "\r\n"
-    elif line.endswith("\n"):
-        line, newline = line[:-1], "\n"
-
-    if not line.startswith("~") or len(line) < 2:
-        return line + newline
-
-    record = line[1]
-    if record not in TEXT_RECORDS:
-        return line + newline
-
-    parts = line.split("|")
-
-    if record == "C" and len(parts) > 3:
-        parts[3] = translate(parts[3])
-    elif record == "T" and len(parts) > 2:
-        parts[2] = translate(parts[2])
-    elif record == "L" and len(parts) > 2:
-        parts[2] = translate_backslash_descriptions(parts[2], translate)
-    elif record == "X" and len(parts) > 2:
-        parts[2] = translate_backslash_descriptions(parts[2], translate)
-
-    return "|".join(parts) + newline
+        return line[:-2], "\r\n"
+    if line.endswith("\n"):
+        return line[:-1], "\n"
+    return line, ""
 
 
-def translate_backslash_descriptions(value: str, translate: Callable[[str], str]) -> str:
-    chunks = value.split("\\")
-    if len(chunks) < 3:
-        return translate(value)
-
-    for index in range(1, len(chunks), 3):
-        chunks[index] = translate(chunks[index])
-    return "\\".join(chunks)
-
-
-def extract_texts_from_line(line: str) -> list[str]:
-    if not line.startswith("~") or len(line) < 2 or line[1] not in TEXT_RECORDS:
+def text_fields(line: str) -> list[str]:
+    body, _ = split_bc3_line(line)
+    if len(body) < 2 or not body.startswith("~") or body[1] not in TEXT_RECORDS:
         return []
 
-    parts = line.rstrip("\r\n").split("|")
-    record = line[1]
+    parts = body.split("|")
+    record = body[1]
 
     if record == "C" and len(parts) > 3:
         return [parts[3]]
     if record == "T" and len(parts) > 2:
         return [parts[2]]
     if record in {"L", "X"} and len(parts) > 2:
-        chunks = parts[2].split("\\")
-        if len(chunks) < 3:
-            return [parts[2]]
-        return [chunks[index] for index in range(1, len(chunks), 3)]
+        return backslash_descriptions(parts[2])
 
     return []
 
 
-def collect_unique_texts(source: Path, input_encoding: str) -> list[str]:
-    texts: dict[str, None] = {}
-    with source.open("r", encoding=input_encoding, errors="replace", newline="") as file:
+def backslash_descriptions(value: str) -> list[str]:
+    chunks = value.split("\\")
+    if len(chunks) < 3:
+        return [value]
+    return [chunks[index] for index in range(1, len(chunks), 3)]
+
+
+def collect_texts(source: Path, encoding: str) -> list[str]:
+    unique: dict[str, None] = {}
+
+    with source.open("r", encoding=encoding, errors="replace", newline="") as file:
         for line in file:
-            for text in extract_texts_from_line(line):
-                clean = text.strip()
-                if clean and re.search(r"[A-Za-zÀ-ÿ]", clean):
-                    texts.setdefault(clean, None)
-    return list(texts)
+            for field in text_fields(line):
+                text = field.strip()
+                if text and TEXT_RE.search(text):
+                    unique.setdefault(text, None)
+
+    return list(unique)
 
 
-def load_cache(cache_path: Path) -> dict[str, str]:
-    if not cache_path.exists():
-        return {}
-    with cache_path.open("r", encoding="utf-8") as file:
-        loaded = json.load(file)
-    if not isinstance(loaded, dict):
-        return {}
-    return {str(key): str(value) for key, value in loaded.items()}
-
-
-def save_cache(cache_path: Path, cache: dict[str, str]) -> None:
-    cache_path.parent.mkdir(parents=True, exist_ok=True)
-    with cache_path.open("w", encoding="utf-8") as file:
-        json.dump(cache, file, ensure_ascii=False, indent=2)
-
-
-def iter_google_batches(texts: list[str]) -> Iterable[list[str]]:
+def batches(items: list[str], max_chars: int = MAX_BATCH_CHARS) -> Iterable[list[str]]:
     batch: list[str] = []
     size = 0
 
-    for text in texts:
-        item_size = len(text) + 24
-        if batch and size + item_size > GOOGLE_MAX_CHARS:
+    for item in items:
+        item_size = len(item) + 24
+        if batch and size + item_size > max_chars:
             yield batch
             batch = []
             size = 0
-        batch.append(text)
+        batch.append(item)
         size += item_size
 
     if batch:
         yield batch
 
 
-def parse_google_batch(translated: str, expected_count: int) -> list[str] | None:
-    pieces = GOOGLE_MARKER_RE.split(translated)
-    if len(pieces) < 3:
+def parse_batch(text: str, expected: int) -> list[str] | None:
+    parts = MARKER_RE.split(text)
+    found: dict[int, str] = {}
+
+    for index in range(1, len(parts) - 1, 2):
+        found[int(parts[index])] = parts[index + 1].strip()
+
+    if sorted(found) != list(range(expected)):
         return None
 
-    result: dict[int, str] = {}
-    index = 1
-    while index + 1 < len(pieces):
-        marker = int(pieces[index])
-        result[marker] = pieces[index + 1].strip()
-        index += 2
-
-    if sorted(result) != list(range(expected_count)):
-        return None
-
-    return [result[index] for index in range(expected_count)]
+    return [found[index] for index in range(expected)]
 
 
-def translate_missing_with_google(texts: list[str], cache: dict[str, str], cache_path: Path) -> None:
-    from deep_translator import GoogleTranslator  # type: ignore
+def translate_with_google(texts: list[str], cache: dict[str, str], cache_path: Path) -> None:
+    try:
+        from deep_translator import GoogleTranslator  # type: ignore
+    except ImportError as exc:
+        raise SystemExit("Instale a dependencia: pip install deep-translator") from exc
 
-    missing = [text for text in texts if text not in cache]
-    if not missing:
-        print(f"Cache de traducao ja completo: {len(cache)} textos.")
+    pending = [text for text in texts if text not in cache]
+    if not pending:
+        print(f"Cache completo: {len(cache)} textos.")
         return
 
     translator = GoogleTranslator(source="es", target="pt")
-    batches = list(iter_google_batches(missing))
-
+    work = list(batches(pending))
     print(f"Textos unicos: {len(texts)}")
-    print(f"Textos novos para traduzir: {len(missing)}")
-    print(f"Lotes de traducao: {len(batches)}")
+    print(f"Textos pendentes: {len(pending)}")
+    print(f"Lotes: {len(work)}")
 
-    for batch_index, batch in enumerate(batches, start=1):
-        payload = "\n".join(
-            f"@@BC3_{index}@@\n{text}" for index, text in enumerate(batch)
-        )
+    for number, batch in enumerate(work, start=1):
+        payload = "\n".join(f"@@BC3_{i}@@\n{text}" for i, text in enumerate(batch))
+        translated = parse_batch(translator.translate(payload), len(batch))
 
-        try:
-            translated_payload = translator.translate(payload)
-            translated_batch = parse_google_batch(translated_payload, len(batch))
-            if translated_batch is None:
-                raise ValueError("separadores do lote nao voltaram completos")
-        except Exception as exc:
-            print(f"Aviso: lote {batch_index} falhou ({exc}); usando glossario nele.", file=sys.stderr)
-            translated_batch = [glossary_translate(text) for text in batch]
+        if translated is None:
+            translated = [translator.translate(text) for text in batch]
 
-        for source_text, translated_text in zip(batch, translated_batch):
-            cache[source_text] = translated_text
+        cache.update(zip(batch, translated))
 
-        if batch_index % 10 == 0 or batch_index == len(batches):
+        if number % 10 == 0 or number == len(work):
             save_cache(cache_path, cache)
-            print(f"Lotes concluidos: {batch_index}/{len(batches)}")
+            print(f"Lotes concluidos: {number}/{len(work)}", flush=True)
 
 
-def cached_translate_factory(cache: dict[str, str]) -> Callable[[str], str]:
-    def translate(text: str) -> str:
-        clean = text.strip()
-        if not clean:
-            return text
-        translated = cache.get(clean, glossary_translate(clean))
-        return text.replace(clean, translated, 1)
+def translate_backslash_value(value: str, translate: Callable[[str], str]) -> str:
+    chunks = value.split("\\")
+    if len(chunks) < 3:
+        return translate(value)
 
-    return translate
+    for index in range(1, len(chunks), 3):
+        chunks[index] = translate(chunks[index])
+
+    return "\\".join(chunks)
 
 
-def translate_file(
+def translate_line(line: str, translate: Callable[[str], str]) -> str:
+    body, newline = split_bc3_line(line)
+    if len(body) < 2 or not body.startswith("~") or body[1] not in TEXT_RECORDS:
+        return line
+
+    parts = body.split("|")
+    record = body[1]
+
+    if record == "C" and len(parts) > 3:
+        parts[3] = translate(parts[3])
+    elif record == "T" and len(parts) > 2:
+        parts[2] = translate(parts[2])
+    elif record in {"L", "X"} and len(parts) > 2:
+        parts[2] = translate_backslash_value(parts[2], translate)
+
+    return "|".join(parts) + newline
+
+
+def write_translated_file(
     source: Path,
     target: Path,
     input_encoding: str,
     output_encoding: str,
-    translate: Callable[[str], str],
+    cache: dict[str, str],
 ) -> tuple[int, int]:
-    lines = 0
-    translated_records = 0
+    lines = records = 0
+
+    def translate(text: str) -> str:
+        clean = text.strip()
+        if not clean:
+            return text
+        return text.replace(clean, cache.get(clean, clean), 1)
 
     with source.open("r", encoding=input_encoding, errors="replace", newline="") as src:
         with target.open("w", encoding=output_encoding, errors="replace", newline="") as dst:
             for line in src:
                 lines += 1
-                if line.startswith("~") and len(line) > 1 and line[1] in TEXT_RECORDS:
-                    translated_records += 1
-                dst.write(translate_pipe_fields(line, translate))
+                records += int(len(line) > 1 and line.startswith("~") and line[1] in TEXT_RECORDS)
+                dst.write(translate_line(line, translate))
 
-    return lines, translated_records
+    return lines, records
 
 
-def build_arg_parser() -> argparse.ArgumentParser:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Traduz arquivos FIEBDC-3/BC3 mantendo compatibilidade com Arquimedes."
+        description="Traduz arquivos BC3/FIEBDC-3 mantendo compatibilidade com Arquimedes."
     )
-    parser.add_argument("entrada", type=Path, help="Arquivo FIEBDC/BC3 de origem")
-    parser.add_argument("-o", "--saida", type=Path, help="Arquivo gerado para importar no Arquimedes")
-    parser.add_argument(
-        "--engine",
-        choices=("glossario", "google"),
-        default="glossario",
-        help="Motor de traducao. O glossario e local; google exige deep-translator e internet.",
-    )
-    parser.add_argument(
-        "--encoding-entrada",
-        help="Encoding da origem. Se omitido, tenta detectar entre utf-8, cp1252 e latin-1.",
-    )
-    parser.add_argument(
-        "--encoding-saida",
-        default="cp1252",
-        help="Encoding da saida. cp1252/ANSI costuma ser o mais aceito pelo Arquimedes.",
-    )
-    parser.add_argument(
-        "--cache",
-        type=Path,
-        help="Cache JSON para traducoes automaticas. Permite parar e continuar depois.",
-    )
+    parser.add_argument("entrada", type=Path, help="Arquivo BC3/FIEBDC-3 original")
+    parser.add_argument("-o", "--saida", type=Path, help="Arquivo BC3 traduzido")
+    parser.add_argument("--cache", type=Path, help="Cache JSON das traducoes")
+    parser.add_argument("--encoding-entrada", help="Encoding de leitura")
+    parser.add_argument("--encoding-saida", default=DEFAULT_ENCODING, help="Encoding de gravacao")
     return parser
 
 
 def main(argv: Iterable[str] | None = None) -> int:
-    args = build_arg_parser().parse_args(argv)
+    args = build_parser().parse_args(argv)
     source = args.entrada.expanduser().resolve()
 
     if not source.exists():
         print(f"Arquivo nao encontrado: {source}", file=sys.stderr)
         return 1
 
-    target = args.saida
-    if target is None:
-        target = source.with_name(source.stem + DEFAULT_OUTPUT_SUFFIX)
-    target = target.expanduser().resolve()
-
+    target = (args.saida or source.with_name(source.stem + DEFAULT_SUFFIX)).expanduser().resolve()
+    cache_path = (args.cache or target.with_suffix(target.suffix + ".cache.json")).expanduser().resolve()
     input_encoding = args.encoding_entrada or detect_encoding(source)
-    cache_path = args.cache
-    if args.engine == "google" and cache_path is None:
-        cache_path = target.with_suffix(target.suffix + ".cache.json")
 
-    if args.engine == "google":
-        assert cache_path is not None
-        try:
-            cache = load_cache(cache_path)
-            texts = collect_unique_texts(source, input_encoding)
-            translate_missing_with_google(texts, cache, cache_path)
-            save_cache(cache_path, cache)
-            translate = cached_translate_factory(cache)
-        except ImportError as exc:
-            raise SystemExit(
-                "Para usar --engine google, instale primeiro: pip install deep-translator"
-            ) from exc
-    else:
-        translate = glossary_translate
+    cache = load_cache(cache_path)
+    texts = collect_texts(source, input_encoding)
+    translate_with_google(texts, cache, cache_path)
+    save_cache(cache_path, cache)
 
-    lines, translated_records = translate_file(
+    lines, records = write_translated_file(
         source=source,
         target=target,
         input_encoding=input_encoding,
         output_encoding=args.encoding_saida,
-        translate=translate,
+        cache=cache,
     )
 
     print("Arquivo traduzido para importacao no Arquimedes.")
     print(f"Entrada: {source}")
     print(f"Saida:   {target}")
+    print(f"Cache:   {cache_path}")
     print(f"Linhas processadas: {lines}")
-    print(f"Registros textuais tratados: {translated_records}")
+    print(f"Registros textuais tratados: {records}")
     print(f"Encoding entrada: {input_encoding}")
     print(f"Encoding saida:   {args.encoding_saida}")
     return 0
